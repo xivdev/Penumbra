@@ -107,9 +107,6 @@ public class ModPanelSettingsTab(
         if (selection.Mod is not { } mod)
             return;
 
-        if (!HasVisibleConflicts(mod))
-            return;
-
         if (_commandMod != mod)
         {
             _commandMod           = mod;
@@ -119,9 +116,9 @@ public class ModPanelSettingsTab(
 
         Im.Line.New();
         LunaStyle.DrawSeparator();
-        Im.Text("Conflict Switch Command"u8);
-        Im.TextWrapped("Give each conflicting mod its own command. Emote commands play that mod's version; gear commands apply its appearance. Use a conflicting mod's command to switch between them. For emote conflicts, use the vanilla emote command to restore your saved priorities."u8);
-        Im.Tooltip.OnHover("Give this mod a slash command that raises its priority above other enabled mods. It never enables a disabled mod. Its priority resets when a custom command is used for a mod that conflicts with it; unrelated commands leave it in place. For emote replacements, using the original game emote command also resets it. A single selected emote plays automatically; choose one below when multiple are active."u8);
+        Im.Text("Custom Mod Command"u8);
+        Im.TextWrapped("Give this mod a command to enable it in this collection. If it conflicts with installed mods, they will be disabled; with no conflicts, only this mod is enabled. Emote mods also play their selected emote."u8);
+        Im.Tooltip.OnHover("Running the command saves the enabled states to this collection. Vanilla commands do not change mod states; they use Penumbra's normal enabled-state and priority behavior."u8);
 
         var changed = Im.Checkbox("Enable custom command"u8, ref _customCommandEnabled);
         Im.Line.SameInner();
@@ -158,18 +155,6 @@ public class ModPanelSettingsTab(
 
         if (customModCommands.GetStatus(mod) is { } status)
             Im.Text(status);
-    }
-
-    private bool HasVisibleConflicts(Mod mod)
-    {
-        var collection = collectionManager.Active.Current;
-        return collection.Conflicts(mod).Any(conflict =>
-        {
-            var priority = conflict.Mod2.Index < 0
-                ? conflict.Mod2.Priority
-                : collection.GetActualSettings(conflict.Mod2.Index).Settings?.Priority ?? ModPriority.Default;
-            return !priority.IsHidden;
-        });
     }
 
     private void DrawPreamble()

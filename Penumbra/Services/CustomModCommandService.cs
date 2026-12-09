@@ -1,62 +1,66 @@
 using Dalamud.Game.Command;
-using Dalamud.Hooking;
 using Dalamud.Plugin.Services;
 using Dalamud.Utility;
 using FFXIVClientStructs.FFXIV.Client.System.String;
 using FFXIVClientStructs.FFXIV.Client.UI;
 using FFXIVClientStructs.FFXIV.Client.UI.Shell;
-using FFXIVClientStructs.FFXIV.Component.Shell;
 using Luna;
 using Penumbra.Api.Enums;
 using Penumbra.Collections;
 using Penumbra.Collections.Manager;
 using Penumbra.Communication;
 using Penumbra.GameData.Data;
+using Penumbra.Interop.Services;
+using Penumbra.Meta.Manipulations;
 using Penumbra.Mods;
 using Penumbra.Mods.Editor;
 using Penumbra.Mods.Groups;
 using Penumbra.Mods.Manager;
 using Penumbra.Mods.Settings;
+using Penumbra.String.Classes;
 using Penumbra.Util;
 
 namespace Penumbra.Services;
 
-/// <summary> Registers per-mod commands that temporarily raise a mod's priority and optionally play its active emote. </summary>
+/// <summary> Registers commands that save a mod's enabled state, disable its conflicts, and optionally play an emote. </summary>
 public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
 {
-    private const int DefaultCommandPriority = 1000;
-
     private readonly IFramework           _framework;
     private readonly ICommandManager      _commands;
     private readonly IObjectTable         _objects;
     private readonly ModManager           _mods;
     private readonly CollectionManager    _collections;
+    private readonly RedrawService        _redraw;
     private readonly CommunicatorService _communicator;
     private readonly ObjectIdentification _identifier;
     private readonly Dictionary<string, Mod>    _registered = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _issues     = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Hook<ShellCommandModule.Delegates.ExecuteCommandInner> _nativeCommandHook;
-    private readonly List<ActiveOverride> _activeOverrides = [];
-    private bool _executingNativeEmote;
+    private readonly Dictionary<(ModCollection Collection, Mod Mod), Mod[]> _installedConflictCache = [];
+    private readonly Dictionary<(ModCollection Collection, Mod Mod), PotentialModData> _potentialModDataCache = [];
+    private string? _pendingEmoteCommand;
+    private nint _pendingRedrawActor;
     private bool _disposed;
 
-    public CustomModCommandService(IFramework framework, ICommandManager commands, IGameInteropProvider interop,
-        IObjectTable objects, ModManager mods, CollectionManager collections,
-        CommunicatorService communicator, ObjectIdentification identifier)
+    public CustomModCommandService(IFramework framework, ICommandManager commands, IObjectTable objects,
+        ModManager mods, CollectionManager collections,
+        RedrawService redraw, CommunicatorService communicator, ObjectIdentification identifier)
     {
         _framework    = framework;
         _commands     = commands;
         _objects      = objects;
         _mods         = mods;
         _collections  = collections;
+        _redraw       = redraw;
         _communicator = communicator;
         _identifier   = identifier;
 
-        _nativeCommandHook = interop.HookFromAddress<ShellCommandModule.Delegates.ExecuteCommandInner>(
-            (nint)ShellCommandModule.MemberFunctionPointers.ExecuteCommandInner, OnExecuteCommandInner);
-        _nativeCommandHook.Enable();
+        _redraw.GameObjectRedrawn += OnGameObjectRedrawn;
         _communicator.ModDataChanged.Subscribe(OnModDataChanged, ModDataChanged.Priority.ModFileSystem);
+        _communicator.ModSettingChanged.Subscribe(OnPotentialConflictSettingsChanged,
+            ModSettingChanged.Priority.CollectionCacheManager);
         _communicator.ModOptionChanged.Subscribe(OnModOptionChanged, ModOptionChanged.Priority.CollectionStorage);
+        _communicator.CollectionInheritanceChanged.Subscribe(OnPotentialConflictInheritanceChanged,
+            CollectionInheritanceChanged.Priority.CollectionCacheManager);
         _communicator.ModPathChanged.Subscribe(OnModPathChanged, ModPathChanged.Priority.ModManager);
         _communicator.ModDiscoveryStarted.Subscribe(OnModDiscoveryStarted, ModDiscoveryStarted.Priority.CollectionCacheManager);
         _communicator.ModDiscoveryFinished.Subscribe(OnModDiscoveryFinished, ModDiscoveryFinished.Priority.ModCacheManager);
@@ -70,6 +74,57 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
     public bool HasCustomCommand(Mod mod)
         => mod.CustomCommandEnabled && IsValidCommand(NormalizeCommand(mod.CustomCommand));
 
+    public Mod[] GetInstalledConflictMembers(Mod mod, ModCollection collection)
+    {
+        var key = (collection, mod);
+        if (_installedConflictCache.TryGetValue(key, out var conflicts))
+            return conflicts;
+
+        var data = GetPotentialModData(mod, collection);
+        conflicts = (data.Paths.Count > 0 || data.Manipulations.Count > 0)
+            ? _mods.Where(other => other != mod
+                && (other.TotalFileCount + other.TotalSwapCount + other.TotalManipulations > 0)
+                && HasOverlappingData(data, GetPotentialModData(other, collection))).ToArray()
+            : [];
+        _installedConflictCache[key] = conflicts;
+        return conflicts;
+    }
+
+    public bool HasInstalledConflicts(Mod mod, ModCollection collection)
+        => GetInstalledConflictMembers(mod, collection).Length > 0;
+
+    private PotentialModData GetPotentialModData(Mod mod, ModCollection collection)
+    {
+        var key = (collection, mod);
+        if (_potentialModDataCache.TryGetValue(key, out var cached))
+            return cached;
+
+        var settings = collection.GetActualSettings(mod.Index).Settings?.DeepCopy() ?? ModSettings.DefaultSettings(mod);
+        settings.Enabled = true;
+        var data = ModSettings.GetResolveData(mod, settings);
+        var emotes = GetSelectedEmotes(mod, settings, out _).Select(entry => entry.Emote.RowId).ToHashSet();
+        cached = new PotentialModData(data.FileRedirections.Keys.ToHashSet(), data.Manipulations.Identifiers.ToHashSet(), emotes);
+        _potentialModDataCache[key] = cached;
+        return cached;
+    }
+
+    private static bool HasOverlappingData(PotentialModData target, PotentialModData other)
+        => target.Paths.Overlaps(other.Paths)
+        || target.Manipulations.Overlaps(other.Manipulations)
+        || target.Emotes.Overlaps(other.Emotes);
+
+    private void InvalidateInstalledConflictCache()
+    {
+        _installedConflictCache.Clear();
+        _potentialModDataCache.Clear();
+    }
+
+    private void OnPotentialConflictSettingsChanged(in ModSettingChanged.Arguments _)
+        => InvalidateInstalledConflictCache();
+
+    private void OnPotentialConflictInheritanceChanged(in CollectionInheritanceChanged.Arguments _)
+        => InvalidateInstalledConflictCache();
+
     public IdentifiedEmote[] GetCurrentEmoteCandidates(Mod mod, ModSettings settings)
     {
         var selected = GetSelectedEmotes(mod, settings, out _);
@@ -78,51 +133,34 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
             : mod.ChangedItems.Values.OfType<IdentifiedEmote>().DistinctBy(entry => entry.Emote.RowId).ToArray();
     }
 
-    public bool IsCustomCommandConflictPair(Mod mod, Mod other, ModCollection collection)
-        => HasCustomCommand(mod) && HasCustomCommand(other)
-        || ResolvesConflictWithCustomCommand(mod, other, collection);
-
-    public bool ResolvesConflictWithCustomCommand(Mod mod, IMod other, ModCollection collection)
-    {
-        return _activeOverrides.Any(active => active.Collection == collection
-            && ReferenceEquals(collection.GetTempSettings(active.Mod.Index), active.AppliedSettings)
-            && (mod == active.Mod || other == active.Mod)
-            && collection.Conflicts(mod).Any(conflict => conflict.Solved && conflict.Mod2 == other));
-    }
+    public bool IsCustomCommandConflictPair(Mod mod, Mod other)
+        => HasCustomCommand(mod) && HasCustomCommand(other);
 
     private void OnModDataChanged(in ModDataChanged.Arguments arguments)
     {
         if (arguments.Type.HasFlag(ModDataChangeType.CustomCommand))
-        {
-            var mod = arguments.Mod;
-            foreach (var active in _activeOverrides.Where(active => active.Mod == mod).ToArray())
-                ReleaseActiveOverride(active);
             QueueRebuild();
-        }
     }
 
     private void OnModOptionChanged(in ModOptionChanged.Arguments _)
-        => QueueRebuild();
+    {
+        InvalidateInstalledConflictCache();
+        QueueRebuild();
+    }
 
     private void OnModPathChanged(in ModPathChanged.Arguments arguments)
     {
-        if (arguments.Type is ModPathChangeType.Deleted or ModPathChangeType.StartingReload)
-        {
-            var mod = arguments.Mod;
-            foreach (var active in _activeOverrides.Where(active => active.Mod == mod).ToArray())
-                ReleaseActiveOverride(active);
-        }
-
+        InvalidateInstalledConflictCache();
         if (arguments.Type is not ModPathChangeType.StartingReload)
             QueueRebuild();
     }
 
     private void OnModDiscoveryStarted()
-        => ReleaseActiveOverrides();
+        => InvalidateInstalledConflictCache();
 
     private void OnModDiscoveryFinished()
     {
-        ReleaseActiveOverrides();
+        InvalidateInstalledConflictCache();
         QueueRebuild();
     }
 
@@ -179,7 +217,7 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
             {
                 _commands.AddHandler(command, new CommandInfo((_, _) => Activate(mod, command))
                 {
-                    HelpMessage = $"Raise the priority of {mod.Name}.",
+                    HelpMessage = $"Enable {mod.Name} and disable any installed conflicts.",
                     ShowInHelp  = false,
                 });
                 _registered.Add(command, mod);
@@ -219,66 +257,63 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
             return;
 
         var collection = _collections.Active.Current;
-        var (settings, _) = collection.GetActualSettings(mod.Index);
-        if (settings is not { Enabled: true })
-            return;
-
-        if (!_collections.Editor.CanSetTemporarySettings(collection, mod, 0))
-            return;
-
         if (_objects.LocalPlayer is null)
             return;
 
-        ReleaseConflictingOverrides(collection, mod);
-
-        (settings, _) = collection.GetActualSettings(mod.Index);
-        if (settings is not { Enabled: true })
-            return;
-
-        var previousTemporary = collection.GetTempSettings(mod.Index);
-
-        var priority = GetPriorityAboveEnabledMods(collection, mod);
-        var overrideSettings = new TemporaryModSettings(mod, settings, $"custom command {command}")
+        var settings = collection.GetActualSettings(mod.Index).Settings ?? ModSettings.DefaultSettings(mod);
+        var nativeCommands = Array.Empty<string>();
+        if (TryGetCommandEmote(mod, settings, out var emote, out var ambiguous) && emote is not null)
+            nativeCommands = GetNativeEmoteCommands(emote.Emote);
+        else if (ambiguous)
         {
-            Priority = new ModPriority(priority),
-        };
-
-        if (!_collections.Editor.SetTemporarySettings(collection, mod, overrideSettings))
+            // A command must have one emote target before it can safely choose which competing mods to switch.
             return;
+        }
 
-        var active = new ActiveOverride(collection, mod, previousTemporary, overrideSettings, []);
-        _activeOverrides.Add(active);
-        _framework.RunOnFrameworkThread(() => ExecuteSelectedEmote(active));
+        var commandEmoteId = emote?.Emote.RowId;
+        var conflicts = GetCommandConflictMembers(mod, collection, commandEmoteId);
+        ActivateConflictSwitch(collection, mod, conflicts, nativeCommands);
     }
 
-    private void ExecuteSelectedEmote(ActiveOverride active)
+    private Mod[] GetCommandConflictMembers(Mod mod, ModCollection collection, uint? commandEmoteId)
     {
-        if (!_activeOverrides.Contains(active))
-            return;
+        if (commandEmoteId is not { } emoteId)
+            return GetInstalledConflictMembers(mod, collection);
 
-        // Resolve the mod's selected option settings directly. The collection cache only reports
-        // winning files, so it can omit this mod while another conflicting mod has higher priority.
-        var settings = active.Collection.GetActualSettings(active.Mod.Index).Settings;
-        if (settings is not { Enabled: true })
-            return;
+        return _mods.Where(other => other != mod
+                && (other.TotalFileCount + other.TotalSwapCount + other.TotalManipulations > 0)
+                && IsScopedToEmote(other, collection, emoteId))
+            .ToArray();
+    }
 
-        var emotes = GetSelectedEmotes(active.Mod, settings, out var selectedOptions);
-        var availableEmotes = active.Mod.ChangedItems.Values.OfType<IdentifiedEmote>()
+    private bool IsScopedToEmote(Mod mod, ModCollection collection, uint emoteId)
+    {
+        var emotes = GetPotentialModData(mod, collection).Emotes;
+        if (mod.CustomCommandEmoteId is > 0 && emotes.Contains(mod.CustomCommandEmoteId))
+            return mod.CustomCommandEmoteId == emoteId;
+
+        // A mod with one changed emote has an unambiguous scope. Multi-emote mods need
+        // their own emote selection to avoid coupling unrelated command groups.
+        return emotes.Count == 1 && emotes.Contains(emoteId);
+    }
+
+    private bool TryGetCommandEmote(Mod mod, ModSettings settings, out IdentifiedEmote? emote, out bool ambiguous)
+    {
+        emote     = null;
+        ambiguous = false;
+        var emotes = GetSelectedEmotes(mod, settings, out var selectedOptions);
+        var availableEmotes = mod.ChangedItems.Values.OfType<IdentifiedEmote>()
             .DistinctBy(entry => entry.Emote.RowId)
             .ToArray();
 
-        if (active.Mod.CustomCommandEmoteId is > 0)
+        if (mod.CustomCommandEmoteId is > 0)
         {
             var candidates = emotes.Length > 0 ? emotes : availableEmotes;
-            var chosen = candidates.FirstOrDefault(entry => entry.Emote.RowId == active.Mod.CustomCommandEmoteId);
+            var chosen = candidates.FirstOrDefault(entry => entry.Emote.RowId == mod.CustomCommandEmoteId);
             if (chosen is not null)
-            {
                 emotes = [chosen];
-            }
-            else if (emotes.Length > 1)
-            {
-                return;
-            }
+            else if (candidates.Length > 1)
+                ambiguous = true;
         }
 
         if (emotes.Length is 0)
@@ -291,29 +326,28 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
             else if (availableEmotes.Length is 1)
                 emotes = availableEmotes;
             else if (availableEmotes.Length > 1)
-            {
-                return;
-            }
+                ambiguous = true;
         }
 
-        if (emotes.Length == 0)
-        {
-            return;
-        }
+        if (emotes.Length == 1)
+            emote = emotes[0];
+        else if (emotes.Length > 1)
+            ambiguous = true;
 
-        if (emotes.Length > 1)
-        {
-            return;
-        }
+        return emote is not null;
+    }
 
-        var nativeEmoteCommands = GetNativeEmoteCommands(emotes[0].Emote);
-        if (nativeEmoteCommands.Length == 0)
-        {
-            return;
-        }
+    private void ActivateConflictSwitch(ModCollection collection, Mod target, Mod[] conflicts, string[] nativeCommands)
+    {
+        var stateChanged = false;
+        foreach (var conflict in conflicts.Where(conflict => conflict != target).Distinct())
+            stateChanged |= _collections.Editor.SetModState(collection, conflict, false);
+        stateChanged |= _collections.Editor.SetModState(collection, target, true);
 
-        active.NativeEmoteCommands = nativeEmoteCommands;
-        ExecuteNativeEmote(nativeEmoteCommands[0]);
+        if (nativeCommands.Length > 0)
+            QueueEmoteCommand(nativeCommands[0], stateChanged);
+        else if (stateChanged)
+            RedrawLocalPlayer();
     }
 
     private IdentifiedEmote[] GetSelectedEmotes(Mod mod, ModSettings settings, out string[] selectedOptions)
@@ -457,16 +491,11 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
                 return;
 
             using var gameCommand = new Utf8String(command);
-            _executingNativeEmote = true;
             shell->ExecuteCommandInner(&gameCommand, ui);
         }
         catch (Exception e)
         {
             Penumbra.Log.Warning($"Could not execute native emote command {command}: {e}");
-        }
-        finally
-        {
-            _executingNativeEmote = false;
         }
     }
 
@@ -481,65 +510,47 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
         return IsValidCommand(command) ? command : null;
     }
 
-    private void OnExecuteCommandInner(ShellCommandModule* shell, Utf8String* command, UIModule* uiModule)
+    private void QueueEmoteCommand(string command, bool redraw)
     {
-        try
+        if (!redraw && _pendingRedrawActor == 0)
         {
-            if (!_executingNativeEmote && command != null
-             && NormalizeNativeEmoteCommand(command->ToString()) is { } invokedCommand)
-                foreach (var active in _activeOverrides.Where(active
-                             => active.NativeEmoteCommands.Contains(invokedCommand, StringComparer.OrdinalIgnoreCase)).ToArray())
-                    ReleaseActiveOverride(active);
-        }
-        catch (Exception e)
-        {
-            Penumbra.Log.Warning($"Could not inspect an in-game command for an emote priority reset: {e}");
+            ExecuteNativeEmote(command);
+            return;
         }
 
-        _nativeCommandHook.Original(shell, command, uiModule);
-    }
-
-    private int GetPriorityAboveEnabledMods(ModCollection collection, Mod target)
-    {
-        var highest = int.MinValue;
-        foreach (var mod in _mods)
+        var player = _objects.LocalPlayer;
+        if (player is null)
         {
-            if (mod == target)
-                continue;
-
-            if (collection.GetActualSettings(mod.Index).Settings is { Enabled: true } settings)
-                highest = Math.Max(highest, settings.Priority.Value);
+            _pendingEmoteCommand = null;
+            _pendingRedrawActor   = 0;
+            ExecuteNativeEmote(command);
+            return;
         }
 
-        return highest >= int.MaxValue ? int.MaxValue : Math.Max(DefaultCommandPriority, highest + 1);
-    }
-
-    private void ReleaseConflictingOverrides(ModCollection collection, Mod mod)
-    {
-        var conflicts = collection.Conflicts(mod).Select(conflict => conflict.Mod2).ToHashSet();
-        foreach (var active in _activeOverrides.Where(active => active.Collection != collection
-                     || active.Mod == mod || conflicts.Contains(active.Mod)).ToArray())
-            ReleaseActiveOverride(active);
-    }
-
-    private void ReleaseActiveOverride(ActiveOverride active)
-    {
-        if (!_activeOverrides.Remove(active))
+        _pendingEmoteCommand = command;
+        if (_pendingRedrawActor == player.Address)
             return;
 
-        var current = active.Collection.GetTempSettings(active.Mod.Index);
-        // Another system may have replaced or edited these settings. Never overwrite that change.
-        if (!ReferenceEquals(current, active.AppliedSettings))
-            return;
-
-        _collections.Editor.SetTemporarySettings(active.Collection, active.Mod, active.PreviousTemporarySettings,
-            active.PreviousTemporarySettings?.Lock ?? 0);
+        _pendingRedrawActor = player.Address;
+        _redraw.RedrawObject(player, RedrawType.Redraw);
     }
 
-    private void ReleaseActiveOverrides()
+    private void OnGameObjectRedrawn(nint objectPtr, int _)
     {
-        foreach (var active in _activeOverrides.ToArray())
-            ReleaseActiveOverride(active);
+        if (objectPtr != _pendingRedrawActor)
+            return;
+
+        var command = _pendingEmoteCommand;
+        _pendingEmoteCommand = null;
+        _pendingRedrawActor   = 0;
+        if (command is not null)
+            ExecuteNativeEmote(command);
+    }
+
+    private void RedrawLocalPlayer()
+    {
+        if (_objects.LocalPlayer is { } player)
+            _redraw.RedrawObject(player, RedrawType.Redraw);
     }
 
     public void Dispose()
@@ -548,25 +559,20 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
             return;
 
         _disposed = true;
-        _nativeCommandHook.Dispose();
+        _redraw.GameObjectRedrawn -= OnGameObjectRedrawn;
         _communicator.ModDataChanged.Unsubscribe(OnModDataChanged);
+        _communicator.ModSettingChanged.Unsubscribe(OnPotentialConflictSettingsChanged);
         _communicator.ModOptionChanged.Unsubscribe(OnModOptionChanged);
+        _communicator.CollectionInheritanceChanged.Unsubscribe(OnPotentialConflictInheritanceChanged);
         _communicator.ModPathChanged.Unsubscribe(OnModPathChanged);
         _communicator.ModDiscoveryStarted.Unsubscribe(OnModDiscoveryStarted);
         _communicator.ModDiscoveryFinished.Unsubscribe(OnModDiscoveryFinished);
-        ReleaseActiveOverrides();
+        _pendingEmoteCommand = null;
+        _pendingRedrawActor   = 0;
         foreach (var command in _registered.Keys)
             _commands.RemoveHandler(command);
         _registered.Clear();
     }
 
-    private sealed class ActiveOverride(ModCollection collection, Mod mod, TemporaryModSettings? previousTemporarySettings,
-        TemporaryModSettings appliedSettings, string[] nativeEmoteCommands)
-    {
-        public readonly ModCollection Collection = collection;
-        public readonly Mod Mod = mod;
-        public readonly TemporaryModSettings? PreviousTemporarySettings = previousTemporarySettings;
-        public readonly TemporaryModSettings AppliedSettings = appliedSettings;
-        public string[] NativeEmoteCommands = nativeEmoteCommands;
-    }
+    private sealed record PotentialModData(HashSet<Utf8GamePath> Paths, HashSet<IMetaIdentifier> Manipulations, HashSet<uint> Emotes);
 }

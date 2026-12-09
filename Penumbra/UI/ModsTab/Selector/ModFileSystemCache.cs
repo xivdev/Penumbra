@@ -164,7 +164,7 @@ public sealed class ModFileSystemCache : FileSystemCache<ModFileSystemCache.ModD
                 return Rgba32.TintColor((Collection != current ? ColorId.InheritedMod : ColorId.EnabledMod).Vector, tint);
 
             var commandConflict = conflicts.Any(conflict => conflict.Mod2 is Mod other
-                && drawer.CustomModCommands.IsCustomCommandConflictPair(Node.Value, other, current));
+                && drawer.CustomModCommands.IsCustomCommandConflictPair(Node.Value, other));
             if (commandConflict)
                 return Rgba32.TintColor(ColorId.CustomCommandConflict.Vector, tint);
 

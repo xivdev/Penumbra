@@ -167,7 +167,7 @@ public class ModPanelConflictsTab(CollectionManager collectionManager, ModSelect
     {
         var collection = collectionManager.Active.Current;
         var resolvedByCommand = selection.Mod is { } selected && conflict.Mod2 is Mod other
-            && customModCommands.IsCustomCommandConflictPair(selected, other, collection);
+            && customModCommands.IsCustomCommandConflictPair(selected, other);
         return (resolvedByCommand ? ColorId.CustomCommandConflict
             : conflict.HasPriority ? ColorId.HandledConflictMod : ColorId.ConflictingMod).Vector;
     }
