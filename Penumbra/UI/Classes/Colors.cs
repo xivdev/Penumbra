@@ -62,6 +62,7 @@ public enum ColorId
     FileIsGamePath,
     ModTextFilterBorder,
     ModComboFilterActive,
+    CustomCommandConflict,
 }
 
 public static class Colors

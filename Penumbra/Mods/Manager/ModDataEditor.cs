@@ -35,6 +35,7 @@ public enum ModDataChangeType : uint
     PageNames             = 0x100000,
     AddedIdentifier       = 0x200000,
     IgnorePages           = 0x400000,
+    CustomCommand         = 0x800000,
 }
 
 public sealed class ModDataEditor(SaveService saveService, CommunicatorService communicatorService, ItemData itemData, LocalModDatabase database)
@@ -154,6 +155,35 @@ public sealed class ModDataEditor(SaveService saveService, CommunicatorService c
         mod.IgnorePages = value;
         database.UpsertModProperty(mod, p => new LocalModDatabase.ModData { IgnorePages = mod.IgnorePages });
         communicatorService.ModDataChanged.Invoke(new ModDataChanged.Arguments(ModDataChangeType.IgnorePages, mod, null));
+    }
+
+    public void ChangeCustomCommand(Mod mod, bool enabled, string command)
+    {
+        command = command.Trim();
+        if (mod.CustomCommandEnabled == enabled && mod.CustomCommand == command)
+            return;
+
+        mod.CustomCommandEnabled = enabled;
+        mod.CustomCommand        = command;
+        database.UpsertModProperty(mod, p => new LocalModDatabase.ModData
+        {
+            CustomCommandEnabled = mod.CustomCommandEnabled,
+            CustomCommand        = mod.CustomCommand,
+        });
+        communicatorService.ModDataChanged.Invoke(new ModDataChanged.Arguments(ModDataChangeType.CustomCommand, mod, null));
+    }
+
+    public void ChangeCustomCommandEmote(Mod mod, uint emoteId)
+    {
+        if (mod.CustomCommandEmoteId == emoteId)
+            return;
+
+        mod.CustomCommandEmoteId = emoteId;
+        database.UpsertModProperty(mod, p => new LocalModDatabase.ModData
+        {
+            CustomCommandEmoteId = mod.CustomCommandEmoteId,
+        });
+        communicatorService.ModDataChanged.Invoke(new ModDataChanged.Arguments(ModDataChangeType.CustomCommand, mod, null));
     }
 
     public void ChangeModImportDate(Mod mod, long timeStamp)

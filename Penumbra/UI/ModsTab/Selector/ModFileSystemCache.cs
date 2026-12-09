@@ -59,6 +59,9 @@ public sealed class ModFileSystemCache : FileSystemCache<ModFileSystemCache.ModD
 
         if (arguments.Mod.Node is { } node && AllNodes.TryGetValue(node, out var cache))
             cache.Dirty = true;
+
+        if (arguments.Type.HasFlag(ModDataChangeType.CustomCommand))
+            HandleConflicts(arguments.Mod);
     }
 
     private void OnSettingChangeBeforeConflicts(in ModSettingChanged.Arguments arguments)
@@ -146,7 +149,8 @@ public sealed class ModFileSystemCache : FileSystemCache<ModFileSystemCache.ModD
 
         private Vector4 UpdateColor(FileSystemCache cache, ModCollection current)
         {
-            var modManager = ((ModFileSystemDrawer)cache.Parent).ModManager;
+            var drawer     = (ModFileSystemDrawer)cache.Parent;
+            var modManager = drawer.ModManager;
             var tint = (Settings.IsTemporary() ? ColorId.TemporaryModSettingsTint :
                 modManager.IsNew(Node.Value)   ? ColorId.NewModTint : ColorId.NoTint).Vector;
             if (Settings is null)
@@ -158,6 +162,11 @@ public sealed class ModFileSystemCache : FileSystemCache<ModFileSystemCache.ModD
             var conflicts = current.Conflicts(Node.Value);
             if (conflicts.Count is 0)
                 return Rgba32.TintColor((Collection != current ? ColorId.InheritedMod : ColorId.EnabledMod).Vector, tint);
+
+            var commandConflict = conflicts.Any(conflict => conflict.Mod2 is Mod other
+                && drawer.CustomModCommands.IsCustomCommandConflictPair(Node.Value, other));
+            if (commandConflict)
+                return Rgba32.TintColor(ColorId.CustomCommandConflict.Vector, tint);
 
             return Rgba32.TintColor((conflicts.Any(c => !c.Solved) ? ColorId.ConflictingMod : ColorId.HandledConflictMod).Vector, tint);
         }

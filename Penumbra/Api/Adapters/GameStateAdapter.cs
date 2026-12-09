@@ -38,7 +38,7 @@ public sealed class GameStateAdapterFactory(
 public sealed partial class GameStateAdapter(GameStateAdapterFactory parent, CallerPlugin owner)
     : IpcObjectManager.BasicAdapter(parent, owner, nameof(GameStateAdapter)), IpcObjectManager.IBasicAdapter
 {
-    internal static readonly Version LocalVersion = new(2, 0);
+    internal static readonly Version LocalVersion = new(1, 0);
 
     public new GameStateAdapterFactory Parent
         => (GameStateAdapterFactory)base.Parent!;
@@ -49,6 +49,16 @@ public sealed partial class GameStateAdapter(GameStateAdapterFactory parent, Cal
     public override bool IsDisposed
         => base.Parent is null;
 
+    // Glamourer 1.x requires the v1-compatible adapter baseline through the newer Luna IPC method IDs.
+    [AdapterMethod(-1, AlwaysAlive = true)]
+    private Version IpcVersion
+        => new(1, 0);
+
+    [AdapterMethod(-2, AlwaysAlive = true)]
+    private bool IsDisposedForIpc
+        => IsDisposed;
+
+    [AdapterMethod(-3, AlwaysAlive = true)]
     public event Action? Disposed;
 
     protected override void InvokeDisposed()

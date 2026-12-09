@@ -84,6 +84,9 @@ public sealed class Mod : IMod, IFileSystemValue<Mod>
     public string                Note                  { get; internal set; } = string.Empty;
     public HashSet<CustomItemId> PreferredChangedItems { get; internal set; } = [];
     public bool                  Favorite              { get; internal set; }
+    public bool                  CustomCommandEnabled  { get; internal set; }
+    public string                CustomCommand         { get; internal set; } = string.Empty;
+    public uint                  CustomCommandEmoteId  { get; internal set; }
 
     // Options
     public readonly Dictionary<Guid, IModObject> SubObjects = [];
