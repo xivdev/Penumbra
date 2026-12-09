@@ -146,6 +146,7 @@ public sealed class Penumbra : IPluginDefinition<Penumbra>, IAsyncDisposable
             _ = loader.Services.GetService<PenumbraWindowSystem>();
             cancel.ThrowIfCancellationRequested();
             loader.Services.GetService<CommandHandler>();
+            loader.Services.GetService<CustomModCommandService>();
             cancel.ThrowIfCancellationRequested();
             var config = loader.Services.GetService<Configuration>();
             if (config is not { Ui.OpenWindowAtStart: true, Ephemeral.AdvancedEditingOpenForModPaths.Count: > 0 })

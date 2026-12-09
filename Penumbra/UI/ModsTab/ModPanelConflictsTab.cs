@@ -7,12 +7,14 @@ using Penumbra.Meta.Manipulations;
 using Penumbra.Mods;
 using Penumbra.Mods.Editor;
 using Penumbra.Mods.Settings;
+using Penumbra.Services;
 using Penumbra.String.Classes;
 using Penumbra.UI.Classes;
 
 namespace Penumbra.UI.ModsTab;
 
-public class ModPanelConflictsTab(CollectionManager collectionManager, ModSelection selection) : ITab<ModPanelTab>
+public class ModPanelConflictsTab(CollectionManager collectionManager, ModSelection selection,
+    CustomModCommandService customModCommands) : ITab<ModPanelTab>
 {
     public ReadOnlySpan<byte> Label
         => "Conflicts"u8;
@@ -85,6 +87,7 @@ public class ModPanelConflictsTab(CollectionManager collectionManager, ModSelect
 
     private void DrawConflictSelectable(ModConflicts conflict)
     {
+        using var color = ImGuiColor.Text.Push(GetConflictColor(conflict));
         Im.Cursor.FrameAlign();
         if (Im.Selectable(conflict.Mod2.Name) && conflict.Mod2 is Mod otherMod)
             selection.SelectMod(otherMod);
@@ -148,7 +151,7 @@ public class ModPanelConflictsTab(CollectionManager collectionManager, ModSelect
 
     private int DrawPriorityInput(ModConflicts conflict, float priorityWidth)
     {
-        using var color = ImGuiColor.Text.Push(conflict.HasPriority ? ColorId.HandledConflictMod.Vector : ColorId.ConflictingMod.Vector);
+        using var color = ImGuiColor.Text.Push(GetConflictColor(conflict));
         using var disabled = Im.Disabled(conflict.Mod2.Index < 0);
         var       priority = GetPriority(conflict).Value;
         var       originalPriority = priority;
@@ -158,6 +161,15 @@ public class ModPanelConflictsTab(CollectionManager collectionManager, ModSelect
             collectionManager.Editor.SetModPriority(collectionManager.Active.Current, (Mod)conflict.Mod2,
                 new ModPriority(priority));
         return priority;
+    }
+
+    private Vector4 GetConflictColor(ModConflicts conflict)
+    {
+        var collection = collectionManager.Active.Current;
+        var resolvedByCommand = selection.Mod is { } selected && conflict.Mod2 is Mod other
+            && customModCommands.IsCustomCommandConflictPair(selected, other, collection);
+        return (resolvedByCommand ? ColorId.CustomCommandConflict
+            : conflict.HasPriority ? ColorId.HandledConflictMod : ColorId.ConflictingMod).Vector;
     }
 
     private void DrawPriorityButtons(Mod? conflict, int conflictPriority, int selectedPriority, Vector2 buttonSize)

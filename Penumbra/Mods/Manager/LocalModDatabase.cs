@@ -393,6 +393,9 @@ public sealed class LocalModDatabase(IDalamudPluginInterface pi) : IDisposable, 
         public long            LastConfigEdit = DateTimeOffset.UnixEpoch.ToUnixTimeMilliseconds();
         public bool            Favorite;
         public bool            IgnorePages;
+        public bool            CustomCommandEnabled;
+        public string          CustomCommand     = string.Empty;
+        public uint            CustomCommandEmoteId;
         public string          Note                  = string.Empty;
         public HashSet<string> LocalTags             = [];
         public HashSet<ulong>  PreferredChangedItems = [];
@@ -421,6 +424,9 @@ public sealed class LocalModDatabase(IDalamudPluginInterface pi) : IDisposable, 
             Folder                = old.Folder;
             SortOrderName         = old.SortOrderName;
             IgnorePages           = old.IgnorePages;
+            CustomCommandEnabled = old.CustomCommandEnabled;
+            CustomCommand        = old.CustomCommand;
+            CustomCommandEmoteId = old.CustomCommandEmoteId;
         }
 
         public ModData Update(Mod mod)
@@ -437,6 +443,9 @@ public sealed class LocalModDatabase(IDalamudPluginInterface pi) : IDisposable, 
             Folder                = mod.Path.Folder;
             SortOrderName         = mod.Path.SortName;
             IgnorePages           = mod.IgnorePages;
+            CustomCommandEnabled = mod.CustomCommandEnabled;
+            CustomCommand        = mod.CustomCommand;
+            CustomCommandEmoteId = mod.CustomCommandEmoteId;
             return this;
         }
 
@@ -489,6 +498,19 @@ public sealed class LocalModDatabase(IDalamudPluginInterface pi) : IDisposable, 
             {
                 mod.IgnorePages =  IgnorePages;
                 changes         |= ModDataChangeType.IgnorePages;
+            }
+
+            if (mod.CustomCommandEnabled != CustomCommandEnabled || mod.CustomCommand != CustomCommand)
+            {
+                mod.CustomCommandEnabled = CustomCommandEnabled;
+                mod.CustomCommand        = CustomCommand;
+                changes                 |= ModDataChangeType.CustomCommand;
+            }
+
+            if (mod.CustomCommandEmoteId != CustomCommandEmoteId)
+            {
+                mod.CustomCommandEmoteId = CustomCommandEmoteId;
+                changes                 |= ModDataChangeType.CustomCommand;
             }
 
             changes |= ModDataEditor.UpdateTags(mod, null, LocalTags);

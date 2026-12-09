@@ -1,8 +1,10 @@
+using Dalamud.Utility;
 using ImSharp;
 using Luna;
 using Penumbra.Api.Preset;
 using Penumbra.Collections.Manager;
 using Penumbra.Communication;
+using Penumbra.GameData.Data;
 using Penumbra.GameData.Gui;
 using Penumbra.Mods;
 using Penumbra.Mods.Groups;
@@ -22,7 +24,8 @@ public class ModPanelSettingsTab(
     CommunicatorService communicator,
     ModGroupDrawer modGroupDrawer,
     Configuration config,
-    PresetCombo presets)
+    PresetCombo presets,
+    CustomModCommandService customModCommands)
     : ITab<ModPanelTab>
 {
     private bool _temporary;
@@ -30,6 +33,9 @@ public class ModPanelSettingsTab(
     private int? _currentPriority;
     private bool _editPresetMode;
     private bool _actualEditPresetMode;
+    private Mod? _commandMod;
+    private bool _customCommandEnabled;
+    private string _customCommandInput = string.Empty;
 
     public ReadOnlySpan<byte> Label
         => "Settings"u8;
@@ -41,7 +47,10 @@ public class ModPanelSettingsTab(
         => tutorial.OpenTutorial(BasicTutorialSteps.ModOptions);
 
     public void Reset()
-        => _currentPriority = null;
+    {
+        _currentPriority = null;
+        _commandMod       = null;
+    }
 
     public void DrawContent()
     {
@@ -64,6 +73,7 @@ public class ModPanelSettingsTab(
             {
                 communicator.PostEnabledDraw.Invoke(new PostEnabledDraw.Arguments(selection.Mod!));
                 modGroupDrawer.Draw(cache, selection.Mod!, selection.Settings, selection.TemporarySettings);
+                DrawCustomCommandInputs();
             }
         }
         else
@@ -87,8 +97,79 @@ public class ModPanelSettingsTab(
             {
                 communicator.PostEnabledDraw.Invoke(new PostEnabledDraw.Arguments(selection.Mod!));
                 modGroupDrawer.Draw(cache, selection.Mod!, selection.Settings, selection.TemporarySettings);
+                DrawCustomCommandInputs();
             }
         }
+    }
+
+    private void DrawCustomCommandInputs()
+    {
+        if (selection.Mod is not { } mod)
+            return;
+
+        if (!HasVisibleConflicts(mod))
+            return;
+
+        if (_commandMod != mod)
+        {
+            _commandMod           = mod;
+            _customCommandEnabled = mod.CustomCommandEnabled;
+            _customCommandInput   = mod.CustomCommand;
+        }
+
+        Im.Line.New();
+        LunaStyle.DrawSeparator();
+        Im.Text("Conflict Switch Command"u8);
+        Im.TextWrapped("Give each conflicting mod its own command. Emote commands play that mod's version; gear commands apply its appearance. Use a conflicting mod's command to switch between them. For emote conflicts, use the vanilla emote command to restore your saved priorities."u8);
+        Im.Tooltip.OnHover("Give this mod a slash command that raises its priority above other enabled mods. It never enables a disabled mod. Its priority resets when a custom command is used for a mod that conflicts with it; unrelated commands leave it in place. For emote replacements, using the original game emote command also resets it. A single selected emote plays automatically; choose one below when multiple are active."u8);
+
+        var changed = Im.Checkbox("Enable custom command"u8, ref _customCommandEnabled);
+        Im.Line.SameInner();
+        Im.Item.SetNextWidth(180 * Im.Style.GlobalScale);
+        var submitted = Im.Input.Text("##CustomModCommand"u8, ref _customCommandInput, "/command"u8,
+            InputTextFlags.EnterReturnsTrue, maxLength: 64);
+        var commit = Im.Item.DeactivatedAfterEdit;
+        if (changed || submitted || commit)
+            modManager.DataEditor.ChangeCustomCommand(mod, _customCommandEnabled, _customCommandInput);
+
+        var emoteCandidates = customModCommands.GetCurrentEmoteCandidates(mod, selection.Settings);
+        if (emoteCandidates.Length > 1)
+        {
+            Im.Line.New();
+            Im.Text("Emote to use"u8);
+            Im.Line.SameInner();
+
+            var selectedEmote = emoteCandidates.FirstOrDefault(entry => entry.Emote.RowId == mod.CustomCommandEmoteId);
+            var preview = selectedEmote is null ? "Choose an emote" : selectedEmote.Emote.Name.ExtractTextExtended();
+            Im.Item.SetNextWidthScaled(240);
+            using var combo = Im.Combo.Begin("##CustomCommandEmote"u8, preview);
+            if (combo)
+            {
+                foreach (var emote in emoteCandidates.OrderBy(entry => entry.Emote.Name.ExtractTextExtended(), StringComparer.CurrentCultureIgnoreCase))
+                {
+                    var name = emote.Emote.Name.ExtractTextExtended();
+                    if (Im.Selectable(name, selectedEmote?.Emote.RowId == emote.Emote.RowId))
+                        modManager.DataEditor.ChangeCustomCommandEmote(mod, emote.Emote.RowId);
+                }
+            }
+
+            Im.Tooltip.OnHover("Choose which active emote this custom command starts when the mod replaces more than one."u8);
+        }
+
+        if (customModCommands.GetStatus(mod) is { } status)
+            Im.Text(status);
+    }
+
+    private bool HasVisibleConflicts(Mod mod)
+    {
+        var collection = collectionManager.Active.Current;
+        return collection.Conflicts(mod).Any(conflict =>
+        {
+            var priority = conflict.Mod2.Index < 0
+                ? conflict.Mod2.Priority
+                : collection.GetActualSettings(conflict.Mod2.Index).Settings?.Priority ?? ModPriority.Default;
+            return !priority.IsHidden;
+        });
     }
 
     private void DrawPreamble()

@@ -24,6 +24,16 @@ public sealed partial class CollectionAdapter(CollectionManagerAdapter parent, M
     public override bool IsDisposed
         => base.Parent is null;
 
+    // Newer Luna wrappers expose adapter state through reserved IPC method IDs.
+    [AdapterMethod(-1, AlwaysAlive = true)]
+    private Version IpcVersion
+        => new(1, 0);
+
+    [AdapterMethod(-2, AlwaysAlive = true)]
+    private bool IsDisposedForIpc
+        => IsDisposed;
+
+    [AdapterMethod(-3, AlwaysAlive = true)]
     public event Action? Disposed;
 
     protected override void InvokeDisposed()

@@ -52,6 +52,9 @@ public readonly struct ColorIdData : IColorData<ColorId>
             modSelector);
         ret[(int)HandledConflictMod] = new ColorData<ColorId>(0xFFD0FFD0, "Mod With Resolved Conflicts"u8,
             "An enabled mod that has conflicts with another enabled mod on a different priority level."u8, modSelector);
+        ret[(int)CustomCommandConflict] = new ColorData<ColorId>(0xFFF070D0, "Conflict Pair with Custom Commands"u8,
+            "Conflicting enabled mods that both have custom commands enabled, or whose conflict is currently resolved by an active custom command."u8,
+            modSelector);
         ret[(int)FolderExpanded] =
             new ColorData<ColorId>(FolderLine, "Expanded Mod Folder"u8, "A mod folder that is currently expanded."u8, modSelector);
         ret[(int)FolderCollapsed] = new ColorData<ColorId>(FolderLine, "Collapsed Mod Folder"u8,
