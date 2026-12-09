@@ -10,6 +10,7 @@ using Penumbra.Collections;
 using Penumbra.Collections.Manager;
 using Penumbra.Communication;
 using Penumbra.GameData.Data;
+using Penumbra.Interop.PathResolving;
 using Penumbra.Interop.Services;
 using Penumbra.Meta.Manipulations;
 using Penumbra.Mods;
@@ -30,6 +31,7 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
     private readonly IObjectTable         _objects;
     private readonly ModManager           _mods;
     private readonly CollectionManager    _collections;
+    private readonly CollectionResolver   _collectionResolver;
     private readonly RedrawService        _redraw;
     private readonly CommunicatorService _communicator;
     private readonly ObjectIdentification _identifier;
@@ -42,7 +44,7 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
     private bool _disposed;
 
     public CustomModCommandService(IFramework framework, ICommandManager commands, IObjectTable objects,
-        ModManager mods, CollectionManager collections,
+        ModManager mods, CollectionManager collections, CollectionResolver collectionResolver,
         RedrawService redraw, CommunicatorService communicator, ObjectIdentification identifier)
     {
         _framework    = framework;
@@ -50,6 +52,7 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
         _objects      = objects;
         _mods         = mods;
         _collections  = collections;
+        _collectionResolver = collectionResolver;
         _redraw       = redraw;
         _communicator = communicator;
         _identifier   = identifier;
@@ -256,7 +259,7 @@ public sealed unsafe class CustomModCommandService : IDisposable, IScopedService
         if (!_mods.TryGetMod(registeredMod.Identifier.AsSpan(), out var mod))
             return;
 
-        var collection = _collections.Active.Current;
+        var collection = _collectionResolver.PlayerCollection();
         if (_objects.LocalPlayer is null)
             return;
 
